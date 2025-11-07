@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "module": "CommonJS",
+    "moduleResolution": "node",
+    "esModuleInterop": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "declaration": true,
+    "resolveJsonModule": true,
+    "baseUrl": ".",
+    "paths": {
+      "@tradewiz/*": ["packages/*/src"]
+    }
+  },
+  "exclude": ["node_modules"],
+  "references": [
+    { "path": "./packages/common" },
+    { "path": "./packages/analysis-engine" },
+    { "path": "./packages/comtrade-client" }
+  ]
+}

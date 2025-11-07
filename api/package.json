@@ -1,0 +1,28 @@
+{
+  "name": "@tradewiz/api",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "serverless offline",
+    "build": "serverless package",
+    "deploy": "serverless deploy",
+    "lint": "eslint src"
+  },
+  "dependencies": {
+    "@prisma/client": "^5.4.0",
+    "@tradewiz/common": "file:../packages/common",
+    "@tradewiz/comtrade-client": "file:../packages/comtrade-client",
+    "jsonwebtoken": "^9.0.2",
+    "zod": "^3.22.0"
+  },
+  "devDependencies": {
+    "@types/aws-lambda": "^8.10.124",
+    "@types/node": "^20.8.0",
+    "esbuild": "^0.25.12",
+    "prisma": "^5.4.0",
+    "serverless": "^3.35.2",
+    "serverless-esbuild": "^1.48.5",
+    "serverless-offline": "^13.2.0",
+    "typescript": "^5.2.2"
+  }
+}

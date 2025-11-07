@@ -1,0 +1,36 @@
+// wrangler.toml
+name = "tradewiz"
+main = "dist/worker.js"
+compatibility_date = "2025-11-08"
+
+# Configure WAF rules
+[waf_rules]
+managed_rules = true
+rate_limit = { requests_per_minute = 100 }
+bot_fight_mode = true
+
+# Configure DDoS mitigation
+[security_headers]
+content_security_policy = true
+strict_transport_security = true
+x_content_type_options = true
+x_frame_options = true
+x_xss_protection = true
+
+# Configure caching
+[cache]
+cache_everything = true
+edge_ttl = 3600
+browser_ttl = 3600
+
+# Configure firewall rules
+[firewall_rules]
+block_bots = true
+block_unknown_bots = true
+challenge_ttl = 3600
+country_block_list = []
+
+# Configure rate limiting
+[rate_limiting]
+requests_per_minute = 100
+ban_duration = "1h"

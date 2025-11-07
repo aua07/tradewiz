@@ -1,0 +1,86 @@
+// Mock the entire fs module to avoid file system operations
+jest.mock('fs');
+
+// Mock keytar for all tests
+jest.mock('keytar', () => ({
+  setPassword: jest.fn(),
+  getPassword: jest.fn(),
+  deletePassword: jest.fn()
+}));
+
+beforeEach(() => {
+  // Clear all mocks before each test
+  jest.clearAllMocks();
+  
+  // Mock fs methods for each test
+  const mockFs = require('fs');
+  mockFs.existsSync.mockImplementation(() => true);
+  mockFs.writeFileSync.mockImplementation(() => undefined);
+  mockFs.readFileSync.mockImplementation(() => Buffer.from('mock-encrypted'));
+  mockFs.mkdirSync.mockImplementation(() => undefined);
+});
+
+// Mock secureStore module to force file-based storage for all tests
+jest.mock('../../analysis/secureStore', () => {
+  const keyStore = new Map(); // In-memory store for testing
+  const passStore = new Map(); // Store for key versions by passphrase
+  
+  return {
+    // Using Object.defineProperty to add getters/setters
+    ...(() => {
+      const obj = {};
+      Object.defineProperty(obj, 'keytarAvailable', {
+        get: () => keyStore.get('keytarAvailable') ?? true,
+        set: (value) => keyStore.set('keytarAvailable', value),
+        configurable: true
+      });
+      return obj;
+    })(),
+
+    saveKeys: jest.fn().mockImplementation(async (path, keys = {}, opts = {}, keyType = 'comtrade') => {
+      if (!['comtrade', 'currency'].includes(keyType)) {
+        throw new Error('Invalid key type');
+      }
+
+      const keytarEnabled = keyStore.get('keytarAvailable') ?? true;
+      if (!keytarEnabled && !opts.masterPassphrase) {
+        await Promise.reject(new Error('masterPassphrase required for AES fallback'));
+      }
+
+      // Handle empty keys
+      if (typeof keys !== 'object' || !Object.keys(keys).length) {
+        return false;
+      }
+
+      // Save keys with passphrase as part of key
+      const passKey = keytarEnabled ? 'keytar' : opts.masterPassphrase;
+      const storeKey = `${path}:${keyType}`;
+      const currentKeys = stateStore.get(storeKey) || new Map();
+      currentKeys.set(passKey, { ...keys });
+      stateStore.set(storeKey, currentKeys);
+      return true;
+    }),
+
+    readKeys: jest.fn().mockImplementation(async (path, opts = {}, keyType = 'comtrade') => {
+      if (!['comtrade', 'currency'].includes(keyType)) {
+        throw new Error('Invalid key type');
+      }
+
+      const keytarEnabled = keyStore.get('keytarAvailable') ?? true;
+      if (!keytarEnabled && !opts.masterPassphrase) {
+        return null;
+      }
+
+      // Only return keys for matching passphrase
+      const passKey = keytarEnabled ? 'keytar' : opts.masterPassphrase;
+      const storeKey = `${path}:${keyType}`;
+      const currentKeys = stateStore.get(storeKey);
+      if (!currentKeys) {
+        return null;
+      }
+      return currentKeys.get(passKey) || null;
+    }),
+
+    getEncFilePath: jest.fn()
+  };
+});

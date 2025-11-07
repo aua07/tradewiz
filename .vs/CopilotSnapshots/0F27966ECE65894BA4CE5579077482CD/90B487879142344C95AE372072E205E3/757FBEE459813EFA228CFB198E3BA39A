@@ -1,0 +1,256 @@
+﻿// analysis/analysisEngine.js
+const ComtradeClient = require('./comtradeClient');
+const CurrencyClient = require('./currencyClient');
+const { toStandard } = require('./unitConverter');
+const crypto = require('crypto');
+
+const DEFAULT_MIN_SAMPLES = 30;
+
+class AnalysisEngine {
+  constructor({ db, appDataPath, keys }) {
+    this.db = db;
+    // keys should be provided or loaded from keytar in production
+    this.comtradeClient = new ComtradeClient({
+      primaryKey: process.env.UN_COMTRADE_PRIMARY || (keys && keys.primary) || null,
+      secondaryKey: process.env.UN_COMTRADE_SECONDARY || (keys && keys.secondary) || null
+    });
+    this.currencyClient = new CurrencyClient();
+    this.appDataPath = appDataPath;
+    this.minSamples = DEFAULT_MIN_SAMPLES;
+  }
+
+  async fetchAndCachePriceStats(hsCode, reporter='762', year, month, hsLevel = 6) {
+    // id: `${hsLevel}_${hsCode}_${year}_${month}`
+    const id = `${hsLevel}_${hsCode}_${String(year)}_${String(month).padStart(2,'0')}`;
+    const existing = this.db.getPriceStats(id);
+    const TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
+    if (existing && (Date.now() - new Date(existing.last_updated).getTime() < TTL_MS)) {
+      return {
+        id,
+        ...existing
+      };
+    }
+
+    // fetch records
+    const records = await this.comtradeClient.fetchRecords({ hsCode, reporter, year, month, hsLevel });
+
+    // transform records into unit-values
+    const unitValues = [];
+    for (const r of records) {
+      // dataset fields vary; common ones: TradeQuantity, TradeValue, QtyUnit, CurrencyCode, Period
+      const qty = Number(r.TradeQuantity || r.Quantity || r.QuantityUnit || 0);
+      const qtyUnit = r.QuantityUnit || r.Unit || r.UnitDesc || r.UnitCode;
+      const val = Number(r.TradeValue || r.Value || 0);
+      const cur = r.CurrencyCode || r.Currency;
+      const period = r.Period || `${year}${String(month).padStart(2,'0')}`;
+
+      if (!qty || qty <= 0 || !val || val <= 0) continue;
+      const qs = toStandard(qty, qtyUnit);
+      if (!qs || !qs.value) continue;
+      const dateStr = `${String(period).slice(0,4)}-${String(period).slice(4,6)}-01`;
+      const valueUSD = await this.currencyClient.convertToUSD(val, cur || 'USD', dateStr);
+      if (!valueUSD) continue;
+      const unitValue = valueUSD / qs.value;
+      if (!isFinite(unitValue) || unitValue <= 0) continue;
+      unitValues.push(unitValue);
+    }
+
+    unitValues.sort((a,b) => a - b);
+
+    const percentile = (arr, q) => {
+      if (!arr || arr.length === 0) return null;
+      const idx = (arr.length - 1) * q;
+      const lo = Math.floor(idx);
+      const hi = Math.ceil(idx);
+      if (lo === hi) return arr[lo];
+      return arr[lo] * (hi - idx) + arr[hi] * (idx - lo);
+    };
+
+    const mean = unitValues.reduce((s,x)=>s+x,0) / (unitValues.length || 1);
+    const stddev = Math.sqrt(unitValues.reduce((s,x)=>s + Math.pow(x-mean,2), 0) / (unitValues.length || 1));
+
+    const stats = {
+      id,
+      hs_code: hsCode,
+      year,
+      month,
+      sample_count: unitValues.length,
+      p05: percentile(unitValues, 0.05),
+      p10: percentile(unitValues, 0.10),
+      p25: percentile(unitValues, 0.25),
+      median: percentile(unitValues, 0.50),
+      p75: percentile(unitValues, 0.75),
+      p90: percentile(unitValues, 0.90),
+      p95: percentile(unitValues, 0.95),
+      mean,
+      stddev,
+      unit: 'std', // we don't attempt per-HS unit mapping here; in more complex apps store actual unit
+      source: 'UN COMTRADE',
+      last_updated: new Date().toISOString(),
+      raw_values_blob: JSON.stringify(unitValues).slice(0, 1000000) // store big data truncated if huge
+    };
+
+    // Save to DB
+    this.db.savePriceStats(stats);
+    return stats;
+  }
+
+  async pfmEngine(invoiceUnitPriceUSD, priceStats) {
+    if (!priceStats || priceStats.sample_count < this.minSamples) {
+      return { pfm_label: 'insufficient_data', pfm_score: 0.2, pfm_stats_json: priceStats };
+    }
+
+    const p05 = priceStats.p05;
+    const p10 = priceStats.p10;
+    const p25 = priceStats.p25;
+    const median = priceStats.median;
+    const p75 = priceStats.p75;
+    const iqr = (p75 != null && p25 != null) ? (p75 - p25) : null;
+
+    if (p05 != null && invoiceUnitPriceUSD < p05) {
+      return { pfm_label: 'highly_suspicious', pfm_score: 0.95, pfm_stats_json: { p05, p10, median, p25, p75, iqr, sample_count: priceStats.sample_count } };
+    } else if (p10 != null && invoiceUnitPriceUSD < p10) {
+      return { pfm_label: 'suspicious', pfm_score: 0.8, pfm_stats_json: { p05, p10, median, p25, p75, iqr, sample_count: priceStats.sample_count } };
+    } else if (iqr != null) {
+      const lower = median - 1.5 * iqr;
+      if (invoiceUnitPriceUSD < lower) {
+        return { pfm_label: 'possible_anomaly', pfm_score: 0.6, pfm_stats_json: { median, iqr, lower, sample_count: priceStats.sample_count } };
+      }
+    }
+    return { pfm_label: 'normal', pfm_score: 0.1, pfm_stats_json: { median, sample_count: priceStats.sample_count } };
+  }
+
+  async pcmEngine({ hsCode, reporter, partner, year, month, invoiceQuantityStandard, invoiceDeclaredValueUSD }) {
+    // mirror: reporter and partner swapped
+    try {
+      const mirrorRecords = await this.comtradeClient.fetchRecords({ hsCode, reporter: partner, year, month, hsLevel: 6, max: 25000 });
+      // aggregate partner exports to reporter
+      let sumVal = 0;
+      let sumQtyStd = 0;
+      for (const r of mirrorRecords) {
+        const qty = Number(r.TradeQuantity || 0);
+        const qtyUnit = r.QuantityUnit || r.Unit || r.UnitDesc;
+        const val = Number(r.TradeValue || 0);
+        const cur = r.CurrencyCode || 'USD';
+        if (!qty || qty <=0 || !val || val <=0) continue;
+        const qs = toStandard(qty, qtyUnit);
+        if (!qs || !qs.value) continue;
+        // convert value to USD
+        const period = r.Period || `${year}${String(month).padStart(2,'0')}`;
+        const dateStr = `${String(period).slice(0,4)}-${String(period).slice(4,6)}-01`;
+        const valueUSD = await this.currencyClient.convertToUSD(val, cur, dateStr);
+        if (!valueUSD) continue;
+        sumVal += valueUSD;
+        sumQtyStd += qs.value;
+      }
+
+      if (!sumQtyStd || sumQtyStd <= 0) {
+        return { pcm_label: 'insufficient_data', pcm_score: 0.2, pcm_metrics_json: {} };
+      }
+
+      const partner_unit_price = sumVal / sumQtyStd;
+      const expected_value = partner_unit_price * invoiceQuantityStandard;
+      const diff = expected_value - invoiceDeclaredValueUSD;
+      const ratio = diff / Math.max(expected_value, 1);
+
+      if (ratio > 0.25 && diff > 10000) {
+        return { pcm_label: 'highly_suspicious', pcm_score: 0.9, pcm_metrics_json: { partner_unit_price, expected_value, diff, ratio } };
+      } else if (ratio > 0.10 && diff > 2000) {
+        return { pcm_label: 'suspicious', pcm_score: 0.7, pcm_metrics_json: { partner_unit_price, expected_value, diff, ratio } };
+      }
+      return { pcm_label: 'normal', pcm_score: 0.1, pcm_metrics_json: { partner_unit_price, expected_value, diff, ratio } };
+    } catch (err) {
+      return { pcm_label: 'insufficient_data', pcm_score: 0.2, pcm_metrics_json: { error: err.message || err.toString() } };
+    }
+  }
+
+  async analyzeInvoice(invoice) {
+    // invoice: { id, reporter, hs_code, description, quantity, quantity_unit, declared_value, declared_currency, partner_country_iso3, shipment_date }
+    // 1) normalize qty
+    const qs = toStandard(invoice.quantity, invoice.quantity_unit);
+    if (!qs || !qs.value) {
+      throw new Error('Unable to normalize quantity unit. Please provide unit in kg/g/ton/pcs/m3 etc.');
+    }
+    const quantityStandard = qs.value;
+    // 2) currency convert
+    const dateForRate = invoice.shipment_date ? invoice.shipment_date : new Date().toISOString().slice(0,10);
+    const declaredUSD = await this.currencyClient.convertToUSD(Number(invoice.declared_value), invoice.declared_currency || 'USD', dateForRate);
+    if (!declaredUSD) {
+      throw new Error('Unable to convert declared value to USD. Currency API failure.');
+    }
+
+    const invoiceUnitPriceUSD = declaredUSD / quantityStandard;
+
+    // 3) fetch priceStats (try reporter first; fallback to world/aggregate)
+    const year = Number(invoice.shipment_date ? invoice.shipment_date.slice(0,4) : new Date().getFullYear());
+    const month = Number(invoice.shipment_date ? invoice.shipment_date.slice(5,7) : (new Date().getMonth()+1));
+    let priceStats = null;
+    try {
+      priceStats = await this.fetchAndCachePriceStats(invoice.hs_code, invoice.reporter, year, month, invoice.hs_level || 6);
+      if (!priceStats || priceStats.sample_count < this.minSamples) {
+        // try world-level
+        priceStats = await this.fetchAndCachePriceStats(invoice.hs_code, '0', year, month, invoice.hs_level || 6);
+      }
+    } catch (err) {
+      priceStats = null;
+    }
+
+    const pfm = await this.pfmEngine(invoiceUnitPriceUSD, priceStats);
+
+    const pcm = await this.pcmEngine({
+      hsCode: invoice.hs_code,
+      reporter: invoice.reporter,
+      partner: invoice.partner_country_iso3 || '0',
+      year,
+      month,
+      invoiceQuantityStandard: quantityStandard,
+      invoiceDeclaredValueUSD: declaredUSD
+    });
+
+    // composite score
+    const metaScore = 0; // placeholder, add heuristics if desired
+    const wpfm = 0.55, wpcm = 0.35, wmeta = 0.10;
+    const composite = (wpfm * pfm.pfm_score) + (wpcm * pcm.pcm_score) + (wmeta * metaScore);
+
+    const label = composite >= 0.75 ? 'high' : composite >= 0.5 ? 'medium' : composite >= 0.25 ? 'low' : 'normal';
+
+    const record = {
+      id: invoice.id || crypto.randomUUID(),
+      reporter: invoice.reporter,
+      hs_code: invoice.hs_code,
+      hs_level: invoice.hs_level || 6,
+      description: invoice.description || null,
+      quantity: Number(invoice.quantity),
+      quantity_unit: invoice.quantity_unit,
+      quantity_standard: quantityStandard,
+      declared_value: Number(invoice.declared_value),
+      declared_currency: invoice.declared_currency || 'USD',
+      declared_value_usd: declaredUSD,
+      partner_country_iso3: invoice.partner_country_iso3 || null,
+      shipment_date: invoice.shipment_date || null,
+      evidence_path: invoice.evidence_path || null,
+      lc_number: invoice.lc_number || null,
+      created_at: new Date().toISOString(),
+      status: label === 'high' ? 'flagged' : 'pending',
+      pfm_label: pfm.pfm_label,
+      pfm_score: pfm.pfm_score,
+      pfm_stats_json: JSON.stringify(pfm.pfm_stats_json),
+      pcm_label: pcm.pcm_label,
+      pcm_score: pcm.pcm_score,
+      pcm_metrics_json: JSON.stringify(pcm.pcm_metrics_json),
+      composite_score: composite,
+      analysis_timestamp: new Date().toISOString()
+    };
+
+    // save invoice
+    this.db.saveInvoice(record);
+
+    // return analysis result
+    return { record, pfm, pcm, composite, label, invoiceUnitPriceUSD, priceStats };
+  }
+}
+
+module.exports = AnalysisEngine;
+
+// require these modules at top (circular imports avoided by requiring locally)
+const CurrencyClient = require('./currencyClient');

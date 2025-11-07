@@ -1,0 +1,79 @@
+// analysis/comtradeClient.js
+const axios = require('axios');
+const logger = global.logger;
+
+async function withRetries(fn, attempts = 3, baseDelay = 500) {
+  let attempt = 0;
+  while (attempt < attempts) {
+    try {
+      return await fn();
+    } catch (err) {
+      attempt++;
+      if (attempt >= attempts) throw err;
+      const delay = baseDelay * Math.pow(2, attempt - 1);
+      await new Promise(r => setTimeout(r, delay));
+    }
+  }
+}
+
+class ComtradeClient {
+  constructor({ primaryKey, secondaryKey }) {
+    this.primaryKey = primaryKey;
+    this.secondaryKey = secondaryKey;
+    this.endpoint = 'https://comtrade.un.org/api/get';
+  }
+
+  async fetchRecords({ hsCode, reporter, year, month, hsLevel = 6, max = 25000 }) {
+    logger.info('Fetching UN Comtrade records', { hsCode, reporter, year, month, hsLevel });
+    
+    // Build ps param: YYYYMM (monthly) or YYYY (annual). We'll accept YYYY-MM-DD but map to YYYYMM.
+    const ps = `${String(year)}${String(month || '01').padStart(2, '0')}`;
+    const cc = String(hsCode);
+    const params = {
+      fmt: 'json',
+      max,
+      freq: 'M',
+      ps,
+      px: 'HS',
+      cc,
+      r: reporter || '0',  // reporter 0 = world default
+      p: '0'  // partner=0 (world) default; override in calling code if needed
+    };
+
+    const callWithKey = async (key) => {
+      try {
+        const url = `${this.endpoint}?${new URLSearchParams({ ...params, token: key }).toString()}`;
+        const res = await withRetries(() => axios.get(url, { timeout: 30000 }));
+        if (res.data && res.data.dataset) return res.data.dataset;
+        return [];
+      } catch (err) {
+        const status = err.response && err.response.status;
+        throw { err, status };
+      }
+    };
+
+    // try primary, fallback to secondary
+    try {
+      const result = await callWithKey(this.primaryKey);
+      logger.info('UN Comtrade fetch successful', { recordCount: result.length });
+      return result;
+    } catch (e1) {
+      logger.warn('Primary COMTRADE key failed, trying secondary', {
+        error: e1.status || e1.err?.message,
+        hsCode,
+        reporter
+      });
+      if (!this.secondaryKey) throw e1;
+      try {
+        return await callWithKey(this.secondaryKey);
+      } catch (e2) {
+        // both failed
+        const err = new Error('UN Comtrade fetch failed for both keys');
+        err.detail = { primary: e1, secondary: e2 };
+        throw err;
+      }
+    }
+  }
+}
+
+module.exports = ComtradeClient;

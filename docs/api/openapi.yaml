@@ -1,0 +1,338 @@
+openapi: 3.0.0
+info:
+  title: TradeWiz API
+  version: '2.0.0'
+  description: |
+    TradeWiz API provides comprehensive trade data analysis capabilities through a RESTful interface.
+  contact:
+    name: TradeWiz Support
+    url: https://tradewiz.com/support
+    email: support@tradewiz.com
+
+servers:
+  - url: https://api.tradewiz.com/v2
+    description: Production server
+  - url: https://staging-api.tradewiz.com/v2
+    description: Staging server
+  - url: http://localhost:3000/api
+    description: Local development
+
+security:
+  - ApiKeyAuth: []
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: API key with format 'Bearer YOUR_API_KEY'
+
+  schemas:
+    AnalysisRequest:
+      type: object
+      required:
+        - startDate
+        - endDate
+        - commodities
+        - partners
+        - threshold
+      properties:
+        startDate:
+          type: string
+          format: date
+          example: '2025-01-01'
+        endDate:
+          type: string
+          format: date
+          example: '2025-12-31'
+        commodities:
+          type: array
+          items:
+            type: string
+          example: ['740811', '740819']
+        partners:
+          type: array
+          items:
+            type: string
+          example: ['USA', 'CHN']
+        threshold:
+          type: number
+          minimum: 0
+          maximum: 1
+          example: 0.85
+        options:
+          type: object
+          properties:
+            includeEstimates:
+              type: boolean
+            confidenceLevel:
+              type: number
+            useHistoricalData:
+              type: boolean
+
+    AnalysisResponse:
+      type: object
+      required:
+        - success
+        - timestamp
+        - results
+      properties:
+        success:
+          type: boolean
+        timestamp:
+          type: integer
+          format: int64
+        results:
+          type: object
+          properties:
+            anomalies:
+              type: array
+              items:
+                type: object
+                properties:
+                  commodity:
+                    type: string
+                  partner:
+                    type: string
+                  period:
+                    type: string
+                  value:
+                    type: number
+                  confidence:
+                    type: number
+                  type:
+                    type: string
+                    enum: [price, quantity, hybrid]
+            summary:
+              type: object
+              properties:
+                totalRecords:
+                  type: integer
+                anomalyCount:
+                  type: integer
+                averageConfidence:
+                  type: number
+
+    ErrorResponse:
+      type: object
+      required:
+        - success
+        - error
+        - timestamp
+      properties:
+        success:
+          type: boolean
+          example: false
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            details:
+              type: object
+        timestamp:
+          type: integer
+          format: int64
+
+paths:
+  /analysis/price-filter:
+    post:
+      summary: Perform price-based anomaly detection
+      tags:
+        - Analysis
+      operationId: priceFilterAnalysis
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AnalysisRequest'
+      responses:
+        '200':
+          description: Successful analysis
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnalysisResponse'
+        '400':
+          description: Invalid request parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized - Invalid API key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Rate limit exceeded
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Time in seconds to wait before retrying
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /analysis/partner-country:
+    post:
+      summary: Perform partner country-based analysis
+      tags:
+        - Analysis
+      operationId: partnerCountryAnalysis
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AnalysisRequest'
+      responses:
+        '200':
+          description: Successful analysis
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnalysisResponse'
+        '400':
+          description: Invalid request parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized - Invalid API key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /data/trade-flows:
+    get:
+      summary: Retrieve trade flow data
+      tags:
+        - Data
+      operationId: getTradeFlows
+      parameters:
+        - name: startDate
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: endDate
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: commodities
+          in: query
+          required: true
+          schema:
+            type: string
+            description: Comma-separated HS codes
+        - name: partners
+          in: query
+          required: true
+          schema:
+            type: string
+            description: Comma-separated country codes
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 1
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 100
+      responses:
+        '200':
+          description: Successful data retrieval
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                  pagination:
+                    type: object
+                    properties:
+                      page:
+                        type: integer
+                      totalPages:
+                        type: integer
+                      totalRecords:
+                        type: integer
+
+  /data/batch:
+    post:
+      summary: Submit batch analysis requests
+      tags:
+        - Analysis
+      operationId: batchAnalysis
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - requests
+              properties:
+                requests:
+                  type: array
+                  items:
+                    type: object
+                    required:
+                      - type
+                      - parameters
+                    properties:
+                      type:
+                        type: string
+                        enum: [price-filter, partner-country, hybrid]
+                      parameters:
+                        $ref: '#/components/schemas/AnalysisRequest'
+                options:
+                  type: object
+                  properties:
+                    parallel:
+                      type: boolean
+                    priority:
+                      type: string
+                      enum: [high, normal, low]
+      responses:
+        '200':
+          description: Successful batch submission
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  batchId:
+                    type: string
+                  status:
+                    type: string
+                  results:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AnalysisResponse'

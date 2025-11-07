@@ -1,0 +1,29 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Run: Vite + Electron (Dev)",
+      "type": "node",
+      "request": "launch",
+      "cwd": "${workspaceFolder}",
+      "runtimeExecutable": "${workspaceFolder}/node_modules/.bin/electron.cmd",
+      "program": "${workspaceFolder}/node_modules/electron/cli.js",
+      "args": ["."],
+      "windows": {
+        "runtimeExecutable": "${workspaceFolder}/node_modules/.bin/electron.cmd"
+      },
+      "env": {
+        "NODE_ENV": "development"
+      },
+      "preLaunchTask": "Start Vite Dev Server",
+      "outputCapture": "std"
+    },
+    {
+      "name": "Attach to Renderer (Chrome)",
+      "type": "pwa-chrome",
+      "request": "attach",
+      "port": 9222,
+      "webRoot": "${workspaceFolder}/renderer/src"
+    }
+  ]
+}

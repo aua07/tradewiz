@@ -1,0 +1,109 @@
+name: TradeWiz CI/CD
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  release:
+    types: [ created ]
+
+jobs:
+  test:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        node-version: [18.x]
+
+    steps:
+    - uses: actions/checkout@v3
+    
+    - name: Setup Node.js
+      uses: actions/setup-node@v3
+      with:
+        node-version: ${{ matrix.node-version }}
+        cache: 'npm'
+    
+    - name: Install dependencies
+      run: npm ci
+    
+    - name: Run tests
+      run: npm test
+      env:
+        UN_COMTRADE_PRIMARY_KEY: ${{ secrets.UN_COMTRADE_PRIMARY_KEY }}
+        UN_COMTRADE_SECONDARY_KEY: ${{ secrets.UN_COMTRADE_SECONDARY_KEY }}
+    
+    - name: Upload test coverage
+      uses: actions/upload-artifact@v3
+      with:
+        name: coverage
+        path: coverage/
+
+  build:
+    needs: test
+    runs-on: windows-latest
+    
+    steps:
+    - uses: actions/checkout@v3
+    
+    - name: Setup Node.js
+      uses: actions/setup-node@v3
+      with:
+        node-version: 18.x
+        cache: 'npm'
+    
+    - name: Install dependencies
+      run: npm ci
+    
+    - name: Build application
+      run: npm run build
+      env:
+        UN_COMTRADE_PRIMARY_KEY: ${{ secrets.UN_COMTRADE_PRIMARY_KEY }}
+        UN_COMTRADE_SECONDARY_KEY: ${{ secrets.UN_COMTRADE_SECONDARY_KEY }}
+    
+    - name: Upload build artifacts
+      uses: actions/upload-artifact@v3
+      with:
+        name: dist
+        path: dist/
+
+  release:
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: windows-latest
+    
+    steps:
+    - uses: actions/checkout@v3
+    
+    - name: Setup Node.js
+      uses: actions/setup-node@v3
+      with:
+        node-version: 18.x
+        cache: 'npm'
+    
+    - name: Download build artifacts
+      uses: actions/download-artifact@v3
+      with:
+        name: dist
+        path: dist/
+    
+    - name: Code Sign Application
+      if: github.event_name == 'release'
+      uses: microsoft/signtool-sign-action@v1
+      with:
+        folder: 'dist'
+        certificate: '${{ secrets.SIGNING_CERT }}'
+        password: '${{ secrets.SIGNING_PASSWORD }}'
+        timestamp-server: 'http://timestamp.digicert.com'
+    
+    - name: Create release assets
+      run: |
+        cd dist
+        7z a -tzip ..\tradewiz-${{ github.event.release.tag_name }}.zip *
+    
+    - name: Upload release assets
+      uses: softprops/action-gh-release@v1
+      with:
+        files: tradewiz-${{ github.event.release.tag_name }}.zip
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

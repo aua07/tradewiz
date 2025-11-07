@@ -1,0 +1,62 @@
+service: tradewiz-api
+
+provider:
+  name: aws
+  runtime: nodejs18.x
+  stage: ${opt:stage, 'dev'}
+  region: ${opt:region, 'us-east-1'}
+  environment:
+    NODE_ENV: ${self:provider.stage}
+    DATABASE_URL: ${ssm:/tradewiz/${self:provider.stage}/database-url}
+    REDIS_URL: ${ssm:/tradewiz/${self:provider.stage}/redis-url}
+
+plugins:
+  - serverless-esbuild
+  - serverless-offline
+
+package:
+  individually: true
+
+custom:
+  esbuild:
+    bundle: true
+    minify: true
+    sourcemap: true
+    exclude: ['@prisma/client']
+    target: 'node18'
+    platform: 'node'
+
+functions:
+  auth:
+    handler: src/handlers/auth.handler
+    events:
+      - http:
+          path: /auth/login
+          method: post
+      - http:
+          path: /auth/register
+          method: post
+
+  analysis:
+    handler: src/handlers/analysis.handler
+    events:
+      - http:
+          path: /analysis/price
+          method: post
+          authorizer: auth
+      - http:
+          path: /analysis/quantity
+          method: post
+          authorizer: auth
+
+  comtrade:
+    handler: src/handlers/comtrade.handler
+    events:
+      - http:
+          path: /comtrade/trade-data
+          method: get
+          authorizer: auth
+      - http:
+          path: /comtrade/tariff-line
+          method: get
+          authorizer: auth
